@@ -176,7 +176,11 @@ def main() -> None:
                 if isinstance(token_tags, torch.Tensor):
                     token_tags = token_tags.detach().cpu()
 
-                # Also cache an unconditional (empty prompt) text state for optional conditioning dropout
+                # Also cache pure text-only Qwen context (for mixed T2VA + FL2VA/Ref2VA dual-mode training!)
+                # and unconditional (empty prompt) text state for Classifier-Free conditioning dropout
+                txt_only_tokens = clip.tokenize(rec["caption"])
+                txt_only_ctx = clip.encode_from_tokens_scheduled(txt_only_tokens)[0][0].detach().cpu().to(torch.bfloat16)
+
                 uncond_tokens = clip.tokenize("")
                 uncond_ctx = clip.encode_from_tokens_scheduled(uncond_tokens)[0][0].detach().cpu().to(torch.bfloat16)
 
@@ -190,6 +194,7 @@ def main() -> None:
                     "z_video": z_video,
                     "z_audio": z_audio,
                     "qwen_context": qwen_context,
+                    "qwen_text_only_context": txt_only_ctx,
                     "uncond_context": uncond_ctx,
                     "text_token_tags": token_tags,
                     "keyframes_meta": keyframes,
