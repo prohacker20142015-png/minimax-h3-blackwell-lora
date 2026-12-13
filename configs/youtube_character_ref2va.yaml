@@ -1,0 +1,38 @@
+# ==============================================================================
+# Preset 1: Huấn luyện LoRA NHÂN VẬT CỐ ĐỊNH & TRANG PHỤC (Ref2VA 33B BF16)
+# Tối ưu cho 1x NVIDIA RTX PRO 6000 Blackwell (97.9 GB VRAM)
+# ==============================================================================
+comfy_dir: "/content/ComfyUI"
+unet_name: "minimax_h3_ref2va_pruned_bf16.safetensors"
+
+cache_dir: "/content/work/lora_datasets/character_cache"
+output_dir: "/content/work/lora_outputs/youtube_character"
+output_name: "minimax_h3_yt_character_r32_bf16"
+trigger_word: "yt_hero_char"
+
+# Kiến trúc LoRA (208 Linear layers = 50 DiTBlocks + 2 TokenRefiner blocks -> 624 keys)
+rank: 32
+alpha: 32.0
+dropout: 0.02
+use_dora: false
+include_token_refiner: true
+
+# Siêu tham số huấn luyện Joint Audio-Video Rectified Flow
+lr: 1.0e-4
+weight_decay: 0.01
+max_steps: 500
+warmup_steps: 30
+grad_accum_steps: 2
+max_grad_norm: 1.0
+caption_dropout_prob: 0.05
+
+# Tỷ lệ loss Âm thanh + Hình ảnh đồng bộ (MiniMax H3 Shifted Flow)
+audio_loss_weight: 0.25
+shift_video: 12.0
+shift_audio: 3.0
+logit_mean: 0.0
+logit_std: 1.0
+
+save_every: 100
+seed: 42
+install_to_comfy: true

@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Model weights, datasets, cached latents, and rendered media
+*.safetensors
+*.ckpt
+*.pt
+*.pth
+*.bin
+*.mp4
+*.mov
+*.mkv
+*.wav
+*.flac
+datasets/
+outputs/
+cache/
+work/
