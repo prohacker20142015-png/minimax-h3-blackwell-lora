@@ -20,3 +20,7 @@ datasets/
 outputs/
 cache/
 work/
+backups/
+*.tar.gz
+*.tar.zst
+*.zip

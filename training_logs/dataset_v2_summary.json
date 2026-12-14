@@ -1,0 +1,34 @@
+{
+  "total_clips": 46,
+  "resolution": "832x480",
+  "universe_counts": {
+    "Marvel": 25,
+    "DC": 21
+  },
+  "character_counts": {
+    "Black Panther": 6,
+    "Superman": 5,
+    "Aquaman": 5,
+    "Doctor Strange": 4,
+    "Wolverine": 4,
+    "Black Adam": 4,
+    "The Joker": 4,
+    "Spider-Man": 3,
+    "Deadpool": 3,
+    "Doctor Doom": 3,
+    "Hulk": 2,
+    "Scarlet Witch": 2,
+    "Captain America": 2,
+    "Iron Man": 2,
+    "Batman": 2,
+    "The Flash": 2,
+    "Thor": 1,
+    "Victor Von Doom": 1,
+    "Winter Soldier": 1,
+    "Thanos": 1,
+    "Hugh Jackman": 1,
+    "Robert Downey Jr.": 1,
+    "General Zod": 1,
+    "Supergirl": 1
+  }
+}

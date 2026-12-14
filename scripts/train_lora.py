@@ -127,6 +127,7 @@ def load_config_with_overrides(args: argparse.Namespace) -> Dict:
         "logit_std": 1.0,
         "save_every": 140,
         "seed": 42,
+        "resume_from": "",
         "install_to_comfy": True,
     }
     if args.config and args.config.is_file():
@@ -160,6 +161,7 @@ def main() -> None:
     ap.add_argument("--save-every", type=int, default=None)
     ap.add_argument("--fixed-u", type=float, default=None)
     ap.add_argument("--seed", type=int, default=None)
+    ap.add_argument("--resume-from", dest="resume_from", type=str, default=None, help="Path to existing V2/V3 .safetensors DoRA/LoRA to continue training from")
     args = ap.parse_args()
 
     cfg = load_config_with_overrides(args)
@@ -239,6 +241,13 @@ def main() -> None:
             f"Trainable={n_params/1e6:.2f}M FP32 params",
             flush=True,
         )
+
+        resume_from = str(cfg.get("resume_from") or "").strip()
+        if resume_from:
+            rp = Path(resume_from)
+            assert rp.is_file(), f"--resume-from checkpoint not found: {rp}"
+            n_loaded, n_tot = lora_net.load_from_comfyui_safetensors(str(rp))
+            print(f"[RESUME-LOADED] Restored {n_loaded}/{n_tot} DoRA/LoRA layers from {rp} for continual fine-tuning!", flush=True)
 
         ema_decay = float(cfg.get("ema_decay", 0.0))
         if ema_decay > 0.0:

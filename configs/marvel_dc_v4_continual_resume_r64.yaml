@@ -1,0 +1,49 @@
+# ==============================================================================
+# Preset V4 CONTINUAL FINE-TUNING: RESUME FROM V3 NATIVE VOICE & LIP-SYNC DoRA
+# Dùng để huấn luyện nối tiếp (thêm nhân vật mới, giọng mới hoặc cảnh mới) từ V3
+# ==============================================================================
+comfy_dir: "/content/ComfyUI"
+unet_name: "minimax_h3_ref2va_pruned_bf16.safetensors"
+
+# Tự động nạp toàn bộ 213 lớp DoRA (852 keys) từ bản V3 đã train để học nối tiếp!
+resume_from: "/content/ComfyUI/models/loras/minimax_h3_marvel_dc_v3_voice_lipsync_dora_r64_bf16.safetensors"
+
+cache_dir: "/content/work/marvel_dc_v3_voice/cache"
+output_dir: "/content/work/marvel_dc_v3_voice/outputs_v4"
+output_name: "minimax_h3_marvel_dc_v4_continual_dora_r64_bf16"
+trigger_word: "marvel_dc_imax"
+
+rank: 64
+alpha: 32.0
+dropout: 0.02
+use_dora: true
+use_rslora: true
+ema_decay: 0.996
+include_token_refiner: true
+include_io_heads: true
+
+# Learning rate tinh chỉnh nối tiếp (4.5e-5) giúp học nhanh nhân vật/giọng mới mà không quên kiến thức V3
+lr: 4.5e-5
+weight_decay: 0.01
+max_steps: 240
+warmup_steps: 16
+grad_accum_steps: 2
+max_grad_norm: 1.0
+caption_dropout_prob: 0.05
+fl2va_keyframe_dropout_prob: 0.15
+voice_ref_dropout_prob: 0.18
+
+audio_loss_weight: 0.95
+audio_temporal_weight: 0.35
+temporal_motion_weight: 0.18
+spatial_detail_weight: 0.10
+use_timestep_weighting: true
+huber_delta: 0.5
+shift_video: 12.0
+shift_audio: 3.0
+logit_mean: 0.0
+logit_std: 1.0
+
+save_every: 120
+seed: 42
+install_to_comfy: true

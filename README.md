@@ -2,8 +2,9 @@
 
 Bộ công cụ huấn luyện **V3 Native Voice & Lip-Sync Ultra DoRA / rsLoRA (BF16 gốc + FP32 EMA)** chuyên biệt cho mô hình tạo Video + Tiếng nói + Khẩu hình đồng bộ **MiniMax H3 33B AV-DiT** (`T2VA`, `FL2VA` & `Ref2VA`), được thiết kế tối ưu hết công suất (`--highvram`) cho **1× GPU NVIDIA RTX PRO 6000 Blackwell (97.9 GB VRAM)** và tương thích **100% chuẩn `LoraLoaderModelOnly` của ComfyUI**.
 
-Đi kèm 2 bản trọng số huấn luyện chuyên sâu phát hành trực tiếp tại mục **GitHub Releases**:
+Đi kèm trọn bộ trọng số & gói sao lưu dữ liệu gốc phát hành trực tiếp tại mục **GitHub Releases (`v3.0.0-voice-lipsync` & `v2.0.0-marvel-dc-ultra`)**:
 - **V3.0.0 (`minimax_h3_marvel_dc_v3_voice_lipsync_dora_r64_bf16.safetensors` — `600.95 MiB`, `852` keys):** Huấn luyện nhân vật **Live-Action Marvel & DC tự nói đúng giọng diễn viên thật + tự nhép môi khớp từng chữ (native Lip-Sync)** ngay bên trong MiniMax H3 qua cặp tham chiếu `<Picture 1> + <Audio 1>` + câu thoại `"..."`, đồng thời giữ nguyên 100% khả năng khóa cứng trang phục/hành động.
+- **Full Training Bundle (`minimax_h3_marvel_dc_full_training_bundle_v2_v3.tar.gz`):** Gói sao lưu toàn bộ dự án dữ liệu gốc gồm tập dữ liệu thoại + nhép môi V3 (đã lọc `Demucs` + transcript `Whisper`), tập dữ liệu 46 cảnh hành động Marvel & DC V2, kho mẫu giọng thật `<Audio 1>` (`voice_refs` & `surgical`) và kho ảnh gốc nhân vật `<Picture 1>` (`canon_refs` & `keyframes`) để khôi phục và huấn luyện nối tiếp (`--resume-from`) lên V4 bất cứ lúc nào.
 - **V2.0.0 (`minimax_h3_marvel_dc_ultra_dora_r64_bf16.safetensors` — `597.64 MiB`, `832` keys):** Bản chuyên hành động & tạo hình điện ảnh Live-Action Marvel & DC (`208` lớp Linear).
 
 ---
@@ -81,7 +82,27 @@ minimax-h3-blackwell-lora/
 
 ---
 
-## Tự Huấn Luyện Lại hoặc Thêm Giọng Nhân Vật Mới trên GPU 97.9 GB Blackwell
+## Khôi Phục Toàn Bộ Dự Án & Huấn Luyện Nối Tiếp (`V3 -> V4`) Chỉ Bằng 1 Lệnh
+
+Toàn bộ dữ liệu gốc (Dataset V2 + Dataset V3 + Kho Giọng Thật `<Audio 1>` + Kho Ảnh Nhân Vật `<Picture 1>`), trọng số V3 (`852` keys), lịch sử log (`training_logs/`) và runner sản xuất (`studio_runner/colab_remote_runner.py`) đều đã được sao lưu trọn vẹn trên GitHub & GitHub Releases. Trên bất kỳ máy chủ / Colab GPU 98GB mới nào sau này, chỉ cần chạy:
+
+```bash
+git clone https://github.com/prohacker20142015-png/minimax-h3-blackwell-lora.git
+cd minimax-h3-blackwell-lora
+bash scripts/restore_and_continue_training.sh
+```
+
+Hoặc truyền cờ `--resume-from` trực tiếp khi thêm nhân vật / giọng mới:
+
+```bash
+python3 scripts/train_lora.py \
+  --config configs/marvel_dc_v4_continual_resume_r64.yaml \
+  --resume-from /content/ComfyUI/models/loras/minimax_h3_marvel_dc_v3_voice_lipsync_dora_r64_bf16.safetensors
+```
+
+---
+
+## Tự Huấn Luyện Lại Từ Đầu trên GPU 97.9 GB Blackwell
 
 ```bash
 # 1. Tách giọng sạch Demucs + Chép lời thoại Whisper Large-v3-Turbo + Lọc khẩu hình Qwen2.5-VL

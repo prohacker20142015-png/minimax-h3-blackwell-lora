@@ -1,0 +1,16 @@
+{
+  "dataset_and_voice_bundle": {
+    "filename": "minimax_h3_marvel_dc_full_training_bundle_v2_v3.tar.gz",
+    "size_bytes": 171216831,
+    "size_mib": 163.29,
+    "sha256": "daaca1debfec745f50df83250bb727cc97c224fadae74e81d0ccf15468d23e26",
+    "github_release_url": "https://github.com/prohacker20142015-png/minimax-h3-blackwell-lora/releases/download/v3.0.0-voice-lipsync/minimax_h3_marvel_dc_full_training_bundle_v2_v3.tar.gz"
+  },
+  "v3_voice_lipsync_dora": {
+    "filename": "minimax_h3_marvel_dc_v3_voice_lipsync_dora_r64_bf16.safetensors",
+    "size_bytes": 630142458,
+    "size_mib": 600.95,
+    "sha256": "ea17de6739cc286b3d22b110f314fcd33597a89e780ae9967fc156dcf5533d47",
+    "github_release_url": "https://github.com/prohacker20142015-png/minimax-h3-blackwell-lora/releases/download/v3.0.0-voice-lipsync/minimax_h3_marvel_dc_v3_voice_lipsync_dora_r64_bf16.safetensors"
+  }
+}

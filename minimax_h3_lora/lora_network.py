@@ -273,6 +273,44 @@ class MiniMaxH3LoRANetwork(nn.Module):
     def num_trainable_params(self) -> int:
         return sum(p.numel() for p in self.trainable_parameters())
 
+    @torch.no_grad()
+    def load_from_comfyui_safetensors(self, ckpt_path: str) -> Tuple[int, int]:
+        """Load trained ComfyUI LoRA/DoRA weights (`lora_down`, `lora_up`, `dora_scale`) for continual V3 -> V4 training.
+
+        Returns `(loaded_layers, total_network_layers)`. Unmatched new layers keep zero-initialized `lora_up` identity.
+        """
+        from safetensors import safe_open
+
+        loaded = 0
+        with safe_open(str(ckpt_path), framework="pt", device="cpu") as sf_reader:
+            keys = set(sf_reader.keys())
+            for layer_key, ad in self.adapters.items():
+                pref = f"diffusion_model.{layer_key}"
+                k_down = f"{pref}.lora_down.weight"
+                k_up = f"{pref}.lora_up.weight"
+                k_alpha = f"{pref}.alpha"
+                k_dora = f"{pref}.dora_scale"
+                if k_down not in keys or k_up not in keys:
+                    continue
+                w_down = sf_reader.get_tensor(k_down).to(dtype=torch.float32)
+                w_up = sf_reader.get_tensor(k_up).to(dtype=torch.float32)
+                if w_down.shape != ad.lora_down.weight.shape or w_up.shape != ad.lora_up.weight.shape:
+                    continue
+                scale_ratio = 1.0
+                if k_alpha in keys:
+                    ckpt_exported_alpha = float(sf_reader.get_tensor(k_alpha).float().item())
+                    ckpt_scale = ckpt_exported_alpha / float(ad.rank)
+                    if ad.scale > 1e-12:
+                        scale_ratio = ckpt_scale / ad.scale
+                ad.lora_down.weight.copy_(w_down.to(device=ad.lora_down.weight.device))
+                ad.lora_up.weight.copy_((w_up * scale_ratio).to(device=ad.lora_up.weight.device))
+                if ad.dora_mag is not None and k_dora in keys:
+                    w_dora = sf_reader.get_tensor(k_dora).to(dtype=torch.float32).view(-1, 1)
+                    if w_dora.shape == ad.dora_mag.shape:
+                        ad.dora_mag.copy_(w_dora.to(device=ad.dora_mag.device))
+                loaded += 1
+        return loaded, len(self.adapters)
+
 
 def export_comfyui_lora_safetensors(
     lora_net: MiniMaxH3LoRANetwork,
