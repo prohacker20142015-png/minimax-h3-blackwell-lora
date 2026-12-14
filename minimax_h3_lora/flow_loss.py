@@ -1,12 +1,13 @@
-"""V2 Ultra Joint Audio-Video Shifted Rectified Flow Loss for MiniMax H3 33B DiT.
+"""V3 Native Voice & Lip-Sync Joint Audio-Video Shifted Rectified Flow Loss for MiniMax H3 33B DiT.
 
-Combines 4 complementary supervision signals for cinema-grade superhero motion & costume fidelity:
-  1. Mid-Trajectory Cosine-Weighted Flow Velocity Loss (prevents u->0 / u->1 boundary noise from dominating).
-  2. Pseudo-Huber / Charbonnier Velocity Loss (robust against extreme VFX highlight outliers while sharp near 0).
-  3. Temporal Motion-Coherence Loss (`d/dt pred_v` vs `d/dt target_v` across latent frames): enforces fluid
-     superhero combat, cape physics, lightning/magic beams, and smooth IMAX camera movement.
-  4. High-Frequency Spatial Gradient Loss (`dx, dy` on video latents): locks in razor-sharp costume textures,
-     Spider-Man webbing, Batman/Iron Man/Doom armor edges, and real actor facial pores.
+Combines 5 complementary supervision signals for cinema-grade superhero motion, costume lock,
+real-actor voice timbre, crisp phoneme articulation, and lip synchronization:
+  1. Mid-Trajectory Cosine-Weighted Flow Velocity Loss on both Video (24fps) & Stereo Audio (32kHz / 40Hz latent).
+  2. Pseudo-Huber / Charbonnier Velocity Loss (robust against extreme VFX & audio transient outliers).
+  3. Video Temporal Motion-Coherence Loss (`d/dt pred_v` vs `d/dt target_v`): enforces fluid lip movement & combat physics.
+  4. Video High-Frequency Spatial Gradient Loss (`dx, dy`): locks razor-sharp facial/mouth detail & superhero armor.
+  5. Stereo Audio Temporal Speech-Articulation Loss (`d/dt pred_a` vs `d/dt target_a` across 40Hz audio frames):
+     enforces crisp consonant plosives, clear syllable boundaries, and zero muffled speech babble.
 """
 
 from __future__ import annotations
@@ -43,8 +44,9 @@ def compute_joint_av_flow_loss(
     minimax_payload: Optional[Dict] = None,
     shift_video: float = 12.0,
     shift_audio: float = 3.0,
-    audio_loss_weight: float = 0.20,
-    temporal_motion_weight: float = 0.15,
+    audio_loss_weight: float = 0.95,
+    audio_temporal_weight: float = 0.35,
+    temporal_motion_weight: float = 0.18,
     spatial_detail_weight: float = 0.10,
     use_timestep_weighting: bool = True,
     huber_delta: float = 0.5,
@@ -53,7 +55,7 @@ def compute_joint_av_flow_loss(
     fixed_u: Optional[float] = None,
     noise_generator: Optional[torch.Generator] = None,
 ) -> Tuple[torch.Tensor, Dict[str, float]]:
-    """Run one V2 Ultra joint Audio+Video Flow-Matching training step through `MiniMaxH3Model._forward`."""
+    """Run one V3 Joint Audio+Video+Speech Flow-Matching training step through `MiniMaxH3Model._forward`."""
     device = next(diffusion_model.parameters()).device
     model_dtype = torch.bfloat16
 
@@ -106,14 +108,16 @@ def compute_joint_av_flow_loss(
     pv = pred_v_raw.float()
     pa = pred_a_raw.float()
 
-    # 1. Core Flow Velocity Loss (Smooth L1 / Huber scaled to match L2 near 0 while taming high-energy spikes)
+    # 1. Core Video & Stereo Audio Flow Velocity Losses
     if huber_delta > 0.0:
-        loss_v_base = F.huber_loss(pv, target_v, delta=huber_delta) * (2.0 / max(huber_delta, 1.0))
+        scale_h = 2.0 / max(huber_delta, 1.0)
+        loss_v_base = F.huber_loss(pv, target_v, delta=huber_delta) * scale_h
+        loss_a_base = F.huber_loss(pa, target_a, delta=huber_delta) * scale_h
     else:
         loss_v_base = F.mse_loss(pv, target_v)
-    loss_a = F.mse_loss(pa, target_a)
+        loss_a_base = F.mse_loss(pa, target_a)
 
-    # 2. Temporal Motion-Coherence Loss across video latent time dimension T (shape [B, 24, T, H, W])
+    # 2. Video Temporal Motion & Lip-Movement Coherence Loss across T_v ([B, 24, T_v, H, W])
     if temporal_motion_weight > 0.0 and pv.shape[2] > 1:
         dt_pv = pv[:, :, 1:] - pv[:, :, :-1]
         dt_tv = target_v[:, :, 1:] - target_v[:, :, :-1]
@@ -121,31 +125,41 @@ def compute_joint_av_flow_loss(
     else:
         loss_motion = pv.new_zeros(())
 
-    # 3. High-Frequency Spatial Detail Loss across latent (H, W)
+    # 3. Video High-Frequency Spatial Detail Loss across (H, W)
     if spatial_detail_weight > 0.0 and pv.shape[3] > 2 and pv.shape[4] > 2:
         dy_pv = pv[:, :, :, 1:, :] - pv[:, :, :, :-1, :]
         dy_tv = target_v[:, :, :, 1:, :] - target_v[:, :, :, :-1, :]
         dx_pv = pv[:, :, :, :, 1:] - pv[:, :, :, :, :-1]
         dx_tv = target_v[:, :, :, :, 1:] - target_v[:, :, :, :, :-1]
-        loss_spatial = (F.huber_loss(dy_pv, dy_tv, delta=0.5) + F.huber_loss(dx_pv, dx_tv, delta=0.5))
+        loss_spatial = F.huber_loss(dy_pv, dy_tv, delta=0.5) + F.huber_loss(dx_pv, dx_tv, delta=0.5)
     else:
         loss_spatial = pv.new_zeros(())
 
-    # 4. Mid-trajectory cosine timestep emphasis w(u) in [0.55 .. 1.35], normalized mean ~ 1.0
-    if use_timestep_weighting:
-        t_weight = 0.55 + 0.80 * torch.sin(math.pi * u.clamp(0.01, 0.99))
+    # 4. V3 Stereo Audio 40Hz Temporal Speech-Articulation Loss ([B, 32, 2, T_a])
+    if audio_temporal_weight > 0.0 and pa.shape[-1] > 1:
+        dt_pa = pa[..., 1:] - pa[..., :-1]
+        dt_ta = target_a[..., 1:] - target_a[..., :-1]
+        loss_a_temp = F.huber_loss(dt_pa, dt_ta, delta=0.5) * 2.0
     else:
-        t_weight = u.new_ones((1,))
+        loss_a_temp = pa.new_zeros(())
+
+    # 5. Mid-trajectory cosine timestep emphasis w(u) in [0.55 .. 1.35]
+    if use_timestep_weighting:
+        t_weight = (0.55 + 0.80 * torch.sin(math.pi * u.clamp(0.01, 0.99))).squeeze()
+    else:
+        t_weight = u.new_ones(()).squeeze()
 
     video_combined = loss_v_base + float(temporal_motion_weight) * loss_motion + float(spatial_detail_weight) * loss_spatial
-    total_loss = (t_weight.squeeze() * video_combined) + float(audio_loss_weight) * loss_a
+    audio_combined = loss_a_base + float(audio_temporal_weight) * loss_a_temp
+    total_loss = t_weight * (video_combined + float(audio_loss_weight) * audio_combined)
 
     metrics = {
         "loss": float(total_loss.detach().item()),
         "loss_video": float(loss_v_base.detach().item()),
         "loss_motion": float(loss_motion.detach().item()),
         "loss_spatial": float(loss_spatial.detach().item()),
-        "loss_audio": float(loss_a.detach().item()),
+        "loss_audio": float(loss_a_base.detach().item()),
+        "loss_audio_temporal": float(loss_a_temp.detach().item()),
         "sigma_v": float(sigma_v.detach().item()),
         "sigma_a": float(sigma_a.detach().item()),
     }

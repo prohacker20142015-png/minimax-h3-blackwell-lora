@@ -1,0 +1,49 @@
+# ==============================================================================
+# Preset V3 VOICE-SYNC ULTRA: MARVEL & DC NATIVE VOICE + LIP-SYNC DoRA (Rank 64)
+# Huấn luyện nhân vật Marvel & DC tự nói đúng giọng diễn viên thật + khớp khẩu hình
+# ngay bên trong MiniMax H3 33B AV-DiT trên 1x NVIDIA RTX PRO 6000 Blackwell (97.9 GB)
+# ==============================================================================
+comfy_dir: "/content/ComfyUI"
+unet_name: "minimax_h3_ref2va_pruned_bf16.safetensors"
+
+cache_dir: "/content/work/marvel_dc_v3_voice/cache"
+output_dir: "/content/work/marvel_dc_v3_voice/outputs"
+output_name: "minimax_h3_marvel_dc_v3_voice_lipsync_dora_r64_bf16"
+trigger_word: "marvel_dc_imax"
+
+# Kiến trúc V3 Voice-Sync Ultra: 213 Linear layers -> 852 safetensors DoRA keys
+# Mở khóa toàn bộ: condition_proj + audio_patch_proj + video_patch_proj + 50 DiT blocks + 2 TokenRefiner blocks + final_layer.{audio_out, video_out}
+rank: 64
+alpha: 32.0
+dropout: 0.02
+use_dora: true
+use_rslora: true
+ema_decay: 0.996
+include_token_refiner: true
+include_io_heads: true
+
+# Siêu tham số huấn luyện 5-thành-phần (Video Flow + Lip/Motion Coherence + Spatial Detail + Stereo Speech Flow + 40Hz Phoneme Articulation)
+lr: 8.5e-5
+weight_decay: 0.01
+max_steps: 420
+warmup_steps: 28
+grad_accum_steps: 2
+max_grad_norm: 1.0
+caption_dropout_prob: 0.05
+fl2va_keyframe_dropout_prob: 0.15
+voice_ref_dropout_prob: 0.18
+
+audio_loss_weight: 0.95
+audio_temporal_weight: 0.35
+temporal_motion_weight: 0.18
+spatial_detail_weight: 0.10
+use_timestep_weighting: true
+huber_delta: 0.5
+shift_video: 12.0
+shift_audio: 3.0
+logit_mean: 0.0
+logit_std: 1.0
+
+save_every: 140
+seed: 42
+install_to_comfy: true

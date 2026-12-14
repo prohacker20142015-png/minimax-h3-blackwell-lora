@@ -1,10 +1,13 @@
-"""ComfyUI-compatible LoRA / DoRA + rsLoRA + EMA network injector & exporter for MiniMax H3 33B DiT.
+"""ComfyUI-compatible LoRA / DoRA + rsLoRA + EMA network injector & exporter for MiniMax H3 33B AV-DiT.
 
-V2 Ultra Upgrades:
-  1. Rank-Stabilized LoRA (`rsLoRA`: scale = alpha / sqrt(rank)) prevents gradient/activation collapse at Rank 64-128.
-  2. Full ComfyUI-compatible Weight-Decomposed LoRA (`DoRA`: `dora_scale` exported in `[out_features, 1]` layout
-     matching ComfyUI `weight_decompose` specification, or folded cleanly into `lora_up`/`lora_down` via SVD if desired).
-  3. Exponential Moving Average (`LoRAEMA`) shadow weights in FP32 for artifact-free 28-Step Master inference.
+V3 Native Voice & Lip-Sync Ultra Upgrades:
+  1. Rank-Stabilized LoRA (`rsLoRA`: scale = alpha / sqrt(rank)) with automatic full-rank clamping
+     `eff_rank = min(rank, in_features, out_features)` so 32-channel audio projection/output heads
+     (`audio_patch_proj` [5376, 32] & `final_layer.audio_out` [32, 5376]) train cleanly alongside Rank-64 DiT blocks.
+  2. Bias-exact Weight-Decomposed LoRA (`DoRA`) matching ComfyUI `calculate_weight` 1:1 on both bias-free
+     Transformer blocks and biased multimodal input/output heads (`condition_proj`, `audio_patch_proj`,
+     `video_patch_proj`, `final_layer.audio_out`, `final_layer.video_out` -> 213 Linear layers / 852 keys).
+  3. Exponential Moving Average (`LoRAEMA`) shadow weights in FP32 for artifact-free inference.
 """
 
 from __future__ import annotations
@@ -34,7 +37,7 @@ class LoRALinearAdapter(nn.Module):
         in_features: int,
         out_features: int,
         rank: int = 64,
-        alpha: float = 64.0,
+        alpha: float = 32.0,
         dropout: float = 0.0,
         use_dora: bool = True,
         use_rslora: bool = True,
@@ -42,58 +45,64 @@ class LoRALinearAdapter(nn.Module):
     ):
         super().__init__()
         self.base_layer = base_layer
-        self.in_features = in_features
-        self.out_features = out_features
-        self.rank = int(rank)
-        self.alpha = float(alpha)
+        self.in_features = int(in_features)
+        self.out_features = int(out_features)
+        eff_rank = max(1, min(int(rank), self.in_features, self.out_features))
+        eff_alpha = float(alpha) * (float(eff_rank) / float(max(1, int(rank))))
+        self.rank = eff_rank
+        self.alpha = eff_alpha
         self.use_rslora = bool(use_rslora)
-        # rsLoRA (Kalajdzievski 2023): alpha / sqrt(rank) unlocks high-rank (64-128) training stability.
-        # Note: ComfyUI's LoraLoader multiplies by (exported_alpha / rank), so when use_rslora=True we export
-        # effective_alpha = alpha * sqrt(rank) so (effective_alpha / rank) == (alpha / sqrt(rank)) identically!
+        # ComfyUI LoraLoader multiplies by (exported_alpha / rank); exporting alpha * sqrt(rank) realizes rsLoRA identically.
         self.scale = (self.alpha / math.sqrt(self.rank)) if self.use_rslora else (self.alpha / float(self.rank))
         self.exported_alpha = (self.alpha * math.sqrt(self.rank)) if self.use_rslora else self.alpha
 
         self.use_dora = bool(use_dora)
         self.drop = nn.Dropout(dropout) if dropout > 0.0 else nn.Identity()
 
-        self.lora_down = nn.Linear(in_features, self.rank, bias=False, device=device, dtype=torch.float32)
-        self.lora_up = nn.Linear(self.rank, out_features, bias=False, device=device, dtype=torch.float32)
+        self.lora_down = nn.Linear(self.in_features, self.rank, bias=False, device=device, dtype=torch.float32)
+        self.lora_up = nn.Linear(self.rank, self.out_features, bias=False, device=device, dtype=torch.float32)
 
         nn.init.kaiming_uniform_(self.lora_down.weight, a=math.sqrt(5))
         nn.init.zeros_(self.lora_up.weight)
 
         if self.use_dora:
             with torch.no_grad():
-                # Shape [out_features, 1] matches ComfyUI's native `dora_scale` broadcasting convention!
                 base_norm = base_layer.weight.detach().to(device=device, dtype=torch.float32).norm(p=2, dim=1, keepdim=True)
             self.dora_mag = nn.Parameter(base_norm)
         else:
             self.register_parameter("dora_mag", None)
+
+    @property
+    def weight(self) -> torch.Tensor:
+        return self.base_layer.weight
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         base_out = self.base_layer(x)
         dx = self.drop(x)
         down_w = self.lora_down.weight.to(dtype=x.dtype, device=x.device)
         up_w = self.lora_up.weight.to(dtype=x.dtype, device=x.device)
-        lora_out = F.linear(F.linear(dx, down_w), up_w) * self.scale
+        lora_out = F.linear(F.linear(dx, down_w), up_w).to(dtype=base_out.dtype) * self.scale
 
         if not self.use_dora:
             return base_out + lora_out
 
-        # Memory-efficient DoRA forward WITHOUT materializing a separate [out, in] FP32 copy in the graph:
-        # Compute row-wise norm ||W_0 + s * B A||_2 cleanly via ||W_0||^2 + 2s <W_0, BA>_row + s^2 ||BA||^2
-        # or chunked row norms so peak VRAM stays minimal across all 208 33B layers!
         base_w = self.base_layer.weight
-        # Compute row norms in 2 chunks to cap temporary buffer at < 40 MB
         row_norms = []
-        mid = self.out_features // 2
+        mid = max(1, self.out_features // 2)
         for r0, r1 in ((0, mid), (mid, self.out_features)):
+            if r0 >= r1:
+                continue
             w_sub = base_w[r0:r1].to(dtype=torch.float32, device=x.device)
             dw_sub = (self.lora_up.weight[r0:r1] @ self.lora_down.weight) * self.scale
             rn = (w_sub + dw_sub).norm(p=2, dim=1).clamp(min=1e-6)
             row_norms.append(rn)
-        col_norm = torch.cat(row_norms, dim=0)  # [out_features]
-        mag_scale = (self.dora_mag.squeeze(1) / col_norm).to(dtype=x.dtype)  # [out_features]
+        col_norm = torch.cat(row_norms, dim=0)
+        mag_scale = (self.dora_mag.squeeze(1) / col_norm).to(dtype=base_out.dtype)
+
+        bias = getattr(self.base_layer, "bias", None)
+        if bias is not None:
+            b_cast = bias.to(dtype=base_out.dtype, device=base_out.device)
+            return ((base_out - b_cast) + lora_out) * mag_scale + b_cast
         return (base_out + lora_out) * mag_scale
 
 
@@ -116,7 +125,6 @@ class LoRAEMA:
 
     @torch.no_grad()
     def copy_to(self, lora_net: "MiniMaxH3LoRANetwork") -> Dict[str, torch.Tensor]:
-        """Swap EMA weights into `lora_net` for export and return backup of raw weights."""
         backup: Dict[str, torch.Tensor] = {}
         for name, param in lora_net.named_trainable_dict().items():
             backup[name] = param.detach().clone().cpu()
@@ -130,17 +138,18 @@ class LoRAEMA:
 
 
 class MiniMaxH3LoRANetwork(nn.Module):
-    """Manages all 208 injected LoRA/DoRA adapters across MiniMaxH3Model."""
+    """Manages up to 213 injected LoRA/DoRA adapters (852 safetensors keys) across MiniMaxH3Model."""
 
     def __init__(
         self,
         diffusion_model: nn.Module,
         rank: int = 64,
-        alpha: float = 64.0,
+        alpha: float = 32.0,
         dropout: float = 0.0,
         use_dora: bool = True,
         use_rslora: bool = True,
         include_token_refiner: bool = True,
+        include_io_heads: bool = True,
         target_blocks: Optional[Iterable[int]] = None,
         target_suffixes: Tuple[str, ...] = DEFAULT_TARGET_SUFFIXES,
         device: Optional[torch.device] = None,
@@ -153,6 +162,10 @@ class MiniMaxH3LoRANetwork(nn.Module):
         self.adapters: Dict[str, LoRALinearAdapter] = {}
 
         allowed_blocks = set(target_blocks) if target_blocks is not None else None
+
+        if include_io_heads:
+            for root_attr in ("condition_proj", "audio_patch_proj", "video_patch_proj"):
+                self._wrap_attr(diffusion_model, root_attr, root_attr, rank, alpha, dropout, use_dora, use_rslora, device)
 
         for idx, blk in enumerate(diffusion_model.blocks):
             if allowed_blocks is not None and idx not in allowed_blocks:
@@ -175,7 +188,43 @@ class MiniMaxH3LoRANetwork(nn.Module):
                     device,
                 )
 
+        if include_io_heads and hasattr(diffusion_model, "final_layer"):
+            fl = diffusion_model.final_layer
+            for out_attr in ("audio_out", "video_out"):
+                self._wrap_attr(fl, out_attr, f"final_layer.{out_attr}", rank, alpha, dropout, use_dora, use_rslora, device)
+
         self.adapter_modules = nn.ModuleDict({k.replace(".", "__"): v for k, v in self.adapters.items()})
+
+    def _wrap_attr(
+        self,
+        parent_mod: nn.Module,
+        attr_name: str,
+        key_name: str,
+        rank: int,
+        alpha: float,
+        dropout: float,
+        use_dora: bool,
+        use_rslora: bool,
+        device: Optional[torch.device],
+    ) -> None:
+        base_lin = getattr(parent_mod, attr_name, None)
+        if base_lin is None or isinstance(base_lin, LoRALinearAdapter) or not hasattr(base_lin, "weight"):
+            return
+        out_f, in_f = base_lin.weight.shape
+        dev = device if device is not None else base_lin.weight.device
+        adapter = LoRALinearAdapter(
+            base_layer=base_lin,
+            in_features=in_f,
+            out_features=out_f,
+            rank=rank,
+            alpha=alpha,
+            dropout=dropout,
+            use_dora=use_dora,
+            use_rslora=use_rslora,
+            device=dev,
+        )
+        setattr(parent_mod, attr_name, adapter)
+        self.adapters[key_name] = adapter
 
     def _inject_into_block(
         self,
@@ -194,25 +243,7 @@ class MiniMaxH3LoRANetwork(nn.Module):
             parent_mod = getattr(block, parent_name, None)
             if parent_mod is None or not hasattr(parent_mod, attr_name):
                 continue
-            base_lin = getattr(parent_mod, attr_name)
-            if isinstance(base_lin, LoRALinearAdapter):
-                continue
-            out_f, in_f = base_lin.weight.shape
-            dev = device if device is not None else base_lin.weight.device
-            adapter = LoRALinearAdapter(
-                base_layer=base_lin,
-                in_features=in_f,
-                out_features=out_f,
-                rank=rank,
-                alpha=alpha,
-                dropout=dropout,
-                use_dora=use_dora,
-                use_rslora=use_rslora,
-                device=dev,
-            )
-            setattr(parent_mod, attr_name, adapter)
-            self.adapters[f"{prefix}.{suf}"] = adapter
-
+            self._wrap_attr(parent_mod, attr_name, f"{prefix}.{suf}", rank, alpha, dropout, use_dora, use_rslora, device)
             if parent_name == "mlp":
                 self._patch_mlp_swiglu(parent_mod)
 
@@ -261,18 +292,17 @@ def export_comfyui_lora_safetensors(
         )
         tensors[f"{comfy_prefix}.alpha"] = torch.tensor(ad.exported_alpha, dtype=save_dtype, device="cpu")
         if ad.dora_mag is not None:
-            # ComfyUI weight_decompose expects `dora_scale` shaped [out_features, 1]
             tensors[f"{comfy_prefix}.dora_scale"] = (
                 ad.dora_mag.detach().view(-1, 1).to(dtype=save_dtype, device="cpu").contiguous()
             )
 
     meta = {
-        "ss_network_module": "networks.dora_minimax_h3" if lora_net.use_dora else "networks.lora_minimax_h3",
+        "ss_network_module": "networks.dora_minimax_h3_v3_voice_lipsync" if lora_net.use_dora else "networks.lora_minimax_h3_v3",
         "ss_network_dim": str(lora_net.rank),
         "ss_network_alpha": str(round(lora_net.alpha, 4)),
         "rslora": str(lora_net.use_rslora),
         "dora": str(lora_net.use_dora),
-        "architecture": "MiniMax-H3-33B-AV-DiT",
+        "architecture": "MiniMax-H3-33B-AV-DiT-V3-Voice-LipSync",
     }
     if metadata:
         meta.update({str(k): str(v) for k, v in metadata.items()})

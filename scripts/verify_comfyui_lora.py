@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify that a trained MiniMax H3 `.safetensors` LoRA or DoRA loads & executes cleanly via ComfyUI `LoraLoaderModelOnly`."""
+"""Verify that a trained V2/V3 MiniMax H3 `.safetensors` LoRA/DoRA loads & patches 100% of its layers cleanly via ComfyUI `LoraLoaderModelOnly`."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description="Verify MiniMax H3 ComfyUI LoRA / DoRA checkpoint")
     ap.add_argument("--lora-path", type=Path, required=True)
     ap.add_argument("--comfy-dir", type=Path, default=Path("/content/ComfyUI"))
-    ap.add_argument("--unet-name", type=str, default="minimax_h3_fl2va_pruned_bf16.safetensors")
+    ap.add_argument("--unet-name", type=str, default="minimax_h3_ref2va_pruned_bf16.safetensors")
     ap.add_argument("--strength", type=float, default=0.80)
     args = ap.parse_args()
 
@@ -26,6 +26,8 @@ def main() -> None:
     nonzero_up = 0
     total_up = 0
     dora_count = 0
+    has_audio_in = False
+    has_audio_out = False
     with safe_open(str(args.lora_path), framework="pt", device="cpu") as sf_reader:
         keys = list(sf_reader.keys())
         meta = sf_reader.metadata() or {}
@@ -33,6 +35,10 @@ def main() -> None:
             t = sf_reader.get_tensor(k)
             if not torch.isfinite(t.float()).all():
                 raise RuntimeError(f"Non-finite value detected in {k}")
+            if "audio_patch_proj" in k:
+                has_audio_in = True
+            if "final_layer.audio_out" in k:
+                has_audio_out = True
             if k.endswith(".lora_up.weight"):
                 total_up += 1
                 if float(t.float().norm().item()) > 1e-8:
@@ -42,10 +48,10 @@ def main() -> None:
 
     print(
         f"[AUDIT-KEYS] {args.lora_path.name}: {len(keys)} tensors | learned_lora_up={nonzero_up}/{total_up} | "
-        f"dora_scale={dora_count} | meta={meta}",
+        f"dora_scale={dora_count} | audio_patch_proj={has_audio_in} | final_layer.audio_out={has_audio_out} | meta={meta}",
         flush=True,
     )
-    assert len(keys) >= 600, f"Expected >=624 keys for full 52-block MiniMax H3 LoRA/DoRA, got {len(keys)}"
+    assert len(keys) >= 600, f"Expected >=624 keys for full MiniMax H3 LoRA/DoRA, got {len(keys)}"
     assert nonzero_up > 0, "All lora_up weights are still zero!"
 
     sys.path.insert(0, str(args.comfy_dir))
@@ -60,17 +66,21 @@ def main() -> None:
         lora_sd = comfy.utils.load_torch_file(str(args.lora_path), safe_load=True)
         patched, _ = comfy.sd.load_lora_for_models(model_patcher, None, lora_sd, args.strength, 0.0)
         n_patches = len(patched.patches)
-        print(f"[COMFY-LORA-LOADER-OK] Registered {n_patches}/208 weight patches at strength={args.strength}!", flush=True)
+        print(f"[COMFY-LORA-LOADER-OK] Registered {n_patches}/{total_up} weight patches at strength={args.strength}!", flush=True)
         assert n_patches == total_up, f"Patch count mismatch: {n_patches} patched vs {total_up} adapters!"
 
-        # Test actual weight calculation on block 0 qkv_proj (verifies DoRA weight_decompose math in ComfyUI!)
-        test_key = "diffusion_model.blocks.0.attn.qkv_proj.weight"
-        orig_w = patched.model.diffusion_model.blocks[0].attn.qkv_proj.weight.detach().to("cuda:0")
-        merged_w = patched.calculate_weight(patched.patches[test_key], orig_w.clone(), test_key)
-        diff_norm = float((merged_w.float() - orig_w.float()).norm().item())
-        assert torch.isfinite(merged_w).all() and diff_norm > 0.0, f"Bad merged weight diff={diff_norm}"
-        print(f"[COMFY-WEIGHT-APPLY-OK] {test_key} merged cleanly on CUDA (delta_L2={diff_norm:.6f})!", flush=True)
-        del orig_w, merged_w
+        for test_key, mod_getter in [
+            ("diffusion_model.blocks.0.attn.qkv_proj.weight", lambda dm: dm.blocks[0].attn.qkv_proj.weight),
+            ("diffusion_model.audio_patch_proj.weight", lambda dm: dm.audio_patch_proj.weight),
+            ("diffusion_model.final_layer.audio_out.weight", lambda dm: dm.final_layer.audio_out.weight),
+        ]:
+            if test_key in patched.patches:
+                orig_w = mod_getter(patched.model.diffusion_model).detach().to("cuda:0")
+                merged_w = patched.calculate_weight(patched.patches[test_key], orig_w.clone(), test_key)
+                diff_norm = float((merged_w.float() - orig_w.float()).norm().item())
+                assert torch.isfinite(merged_w).all() and diff_norm > 0.0, f"Bad merged weight for {test_key}: diff={diff_norm}"
+                print(f"[COMFY-WEIGHT-APPLY-OK] {test_key} merged cleanly on CUDA (delta_L2={diff_norm:.6f})!", flush=True)
+                del orig_w, merged_w
     finally:
         del patched, model_patcher
         mm_mgmt.unload_all_models()
